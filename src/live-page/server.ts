@@ -19,6 +19,7 @@ import { extname, resolve, sep } from 'node:path';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import { renderSnapHtml, stopSnapshots } from './snapshot.js';
+import { loadMapState, renderPlaceMapPageHtml } from './place-map.js';
 import { localImagePath } from './images.js';
 
 interface LivePage {
@@ -389,6 +390,13 @@ const CSP = [
   "form-action 'none'",
 ].join('; ');
 
+/**
+ * Pages that draw maps (the snapshot tab, a reply's page, the live map): the
+ * map's style, tiles and glyphs come from OpenFreeMap, its places from
+ * OpenStreetMap's Photon and Nominatim, and MapLibre runs a worker.
+ */
+const MAP_CSP = CSP.replace("connect-src 'self'", "connect-src 'self' https:") + "; worker-src 'self' blob:";
+
 function baseHeaders(res: ServerResponse): void {
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -550,9 +558,18 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   if (path === '/healthz') return send(res, 200, 'text/plain', 'ok');
   if (path === '/snap') {
-    res.setHeader('Content-Security-Policy', CSP);
+    res.setHeader('Content-Security-Policy', MAP_CSP);
     res.setHeader('Cache-Control', 'no-store');
     return send(res, 200, 'text/html; charset=utf-8', renderSnapHtml());
+  }
+
+  const map = /^\/m\/([A-Za-z0-9_-]{22})$/.exec(path);
+  if (map) {
+    const state = await loadMapState(map[1]);
+    if (!state) return send(res, 404, 'text/plain; charset=utf-8', '找不到這張地圖（可能已過期）');
+    res.setHeader('Content-Security-Policy', MAP_CSP);
+    res.setHeader('Cache-Control', 'no-store');
+    return send(res, 200, 'text/html; charset=utf-8', renderPlaceMapPageHtml(state));
   }
 
   const route = /^\/r\/([A-Za-z0-9_-]{22})(\/events|\.md|\/img\/([0-9a-f]{20}))?$/.exec(path);
@@ -584,7 +601,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       });
       return;
     }
-    res.setHeader('Content-Security-Policy', CSP);
+    res.setHeader('Content-Security-Policy', MAP_CSP);
     res.setHeader('Cache-Control', 'no-store');
     return send(res, 200, 'text/html; charset=utf-8', renderPageHtml(page));
   }

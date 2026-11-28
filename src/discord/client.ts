@@ -50,6 +50,11 @@ import {
 } from '../live-page/server.js';
 import { discordView, type Cut, type DiscordView } from '../live-page/blocks.js';
 import { renderBlockImage } from '../live-page/snapshot.js';
+import {
+  handlePlaceMapButton,
+  isPlaceMapButton,
+  placeMapMessage,
+} from '../live-page/place-map.js';
 import { imageFallbackText, loadImage } from '../live-page/images.js';
 
 let client: Client | null = null;
@@ -135,6 +140,12 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
     if (interaction.isChatInputCommand()) {
       await handleChatCommand(interaction);
+      return;
+    }
+
+    // The buttons under a map picture move the map (live-page/place-map.ts).
+    if (interaction.isButton() && isPlaceMapButton(interaction.customId)) {
+      await handlePlaceMapButton(interaction);
     }
   } catch (err: any) {
     logger.error({ err: err.message, id: interaction.id }, 'Interaction handler failed');
@@ -677,6 +688,7 @@ async function postBlock(
   cuts: Cut[],
   created: Message[],
 ): Promise<void> {
+  if (cuts[0]?.kind === 'map') return postPlaceMap(channel, target, content, cuts[0].source, created);
   const images = await Promise.all(
     cuts.map(async (cut) => {
       if (cut.kind === 'image') return loadImage(cut.source);
@@ -701,6 +713,37 @@ async function postBlock(
     if (k === 0 && target) await target.edit(payload);
     else created.push(await channel.send(payload));
   }
+}
+
+/**
+ * A ```map block: the text before it, then a message of its own with the
+ * places as Google Maps links, the map picture and the buttons that move it
+ * (live-page/place-map.ts), so a press only ever redraws the map. With no
+ * place to draw, the links alone.
+ */
+async function postPlaceMap(
+  channel: TextChannel | DMChannel,
+  target: Message | undefined,
+  content: string,
+  source: string,
+  created: Message[],
+): Promise<void> {
+  const map = await placeMapMessage(source);
+  const chunks = content.trim() ? splitMessage(content, DISCORD_MAX_LENGTH) : [];
+  for (const chunk of chunks) {
+    if (target) {
+      await target.edit({ content: chunk });
+      target = undefined;
+    } else created.push(await channel.send(chunk));
+  }
+  if (!map) {
+    // Nothing that reads as a place: keep the block as the text it was.
+    if (target) await target.edit({ content: source });
+    else created.push(await channel.send(source));
+    return;
+  }
+  if (target) await target.edit(map);
+  else created.push(await channel.send(map));
 }
 
 /** Discord takes up to 10 attachments per message. */

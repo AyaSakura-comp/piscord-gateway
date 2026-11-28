@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve as pathResolve } from 'node:path';
 import { type AttachmentMeta } from '../discord/attachments.js';
 import { config } from '../config.js';
+import { piReplyFormatSpawn } from './reply-format.js';
 import { logger } from '../logger.js';
 import { downloadAttachments } from '../session/media.js';
 import { appendVoiceTranscriptions, transcribeVoiceFiles } from '../discord/voice-asr.js';
@@ -205,6 +206,10 @@ export async function invokeAgent(
     args.push(...config.piExtraFlags.split(/\s+/).filter(Boolean));
   }
 
+  // Replies list their places in a ```map block (agent/reply-format.ts).
+  const format = piReplyFormatSpawn();
+  args.push(...format.args);
+
   let promptText = userText;
 
   // Download attachments and pass as @file args (pi handles all types natively).
@@ -304,7 +309,7 @@ export async function invokeAgent(
   return new Promise<AgentResult>((resolve, reject) => {
     const proc = spawn(effectiveBin, effectiveArgs, {
       cwd: effectiveCwd,
-      env: process.env,
+      env: { ...process.env, ...format.env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 

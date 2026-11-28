@@ -1,16 +1,17 @@
 /**
  * Split a (possibly still streaming) Markdown reply into what Discord can show
- * as text and the blocks it cannot: GFM tables, display math, mermaid diagrams
- * and images (`![alt](src)` or pi's `[[image: path]]` outbox marker). Blocks
- * are rendered (or, for images, fetched) and posted where they stand in the
- * reply, so the text around them keeps flowing into ordinary messages.
+ * as text and the blocks it cannot: GFM tables, display math, mermaid diagrams,
+ * ```map blocks of places, and images (`![alt](src)` or pi's `[[image: path]]`
+ * outbox marker). Blocks are rendered (or, for images, fetched) and posted
+ * where they stand in the reply, so the text around them keeps flowing into
+ * ordinary messages.
  *
  * Everything here is pure and works on a growing string: a block counts as
  * `done` only once something after it proves it ended (or the reply is
  * complete), so a half-written table is never photographed.
  */
 
-export type BlockKind = 'table' | 'math' | 'mermaid' | 'image';
+export type BlockKind = 'table' | 'math' | 'mermaid' | 'image' | 'map';
 
 export type Segment =
   | { type: 'text'; text: string }
@@ -51,7 +52,14 @@ export function segmentReply(text: string, complete: boolean): Segment[] {
 
     const open = FENCE.exec(line);
     if (open) {
-      if (/^\s*mermaid\b/i.test(open[2])) {
+      // A ```map block (one `name | address` per line) goes up as a map
+      // picture with buttons that move it (place-map.ts).
+      const kind: BlockKind | null = /^\s*mermaid\b/i.test(open[2])
+        ? 'mermaid'
+        : /^\s*map\s*$/i.test(open[2])
+          ? 'map'
+          : null;
+      if (kind) {
         let j = i + 1;
         let closed = -1;
         for (; j <= last; j++) {
@@ -67,7 +75,7 @@ export function segmentReply(text: string, complete: boolean): Segment[] {
           }
         }
         const done = closed >= 0 && settled(closed);
-        pushBlock('mermaid', i, closed >= 0 ? closed : last, done);
+        pushBlock(kind, i, closed >= 0 ? closed : last, done);
         if (closed < 0) break;
         i = closed;
         continue;
@@ -214,6 +222,7 @@ const PLACEHOLDER: Record<BlockKind, string> = {
   math: '⏳ 公式生成中…',
   mermaid: '⏳ 流程圖生成中…',
   image: '⏳ 圖片載入中…',
+  map: '⏳ 地圖生成中…',
 };
 
 /**

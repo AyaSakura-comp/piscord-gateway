@@ -176,3 +176,46 @@ describe('images', () => {
     ]);
   });
 });
+
+// 「可以在piscord 上做類似的功能嗎」 / 「我想要讓discord 也可以操作…操作地圖」
+// (2026-11-28): a ```map block is cut like a diagram and goes up as a map
+// picture with buttons (live-page/place-map.ts); other code stays code.
+describe('a ```map block of places', () => {
+  const MAP_REPLY = [
+    '這週末可以去：',
+    '',
+    '```map',
+    '中埔穀倉農創園區 | 嘉義縣中埔鄉頂山門36號',
+    '赤崁樓 | 臺南市中西區民族路二段212號',
+    '```',
+    '',
+    '要我再找交通方式嗎？',
+  ].join('\n');
+
+  it('is a block of its own between the text around it', () => {
+    const segments = segmentReply(MAP_REPLY, true);
+    expect(segments.map((s) => (s.type === 'text' ? 'text' : s.kind))).toEqual(['text', 'map', 'text']);
+    const block = segments[1] as { source: string; done: boolean };
+    expect(block.done).toBe(true);
+    expect(block.source).toBe(MAP_REPLY.split('\n').slice(2, 6).join('\n'));
+  });
+
+  it('waits behind a placeholder while its lines are still arriving, then is cut once', () => {
+    const half = MAP_REPLY.split('\n').slice(0, 4).join('\n') + '\n';
+    const streaming = discordView(half, false);
+    expect(streaming.cuts).toEqual([]);
+    expect(streaming.text).toContain('⏳ 地圖生成中…');
+    expect(streaming.text).not.toContain('中埔穀倉');
+
+    const done = discordView(MAP_REPLY, true);
+    expect(done.cuts.map((c) => c.kind)).toEqual(['map']);
+    expect(done.cuts[0].at).toBe('這週末可以去：'.length);
+    expect(done.text).not.toContain('```');
+    expect(done.text).toContain('要我再找交通方式嗎？');
+  });
+
+  it('leaves other fences and a language that only starts with "map" as code', () => {
+    const code = '```mapping\na | b\n```\n\n```js\nmap(x)\n```';
+    expect(segmentReply(code, true).every((s) => s.type === 'text')).toBe(true);
+  });
+});

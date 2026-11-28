@@ -10,6 +10,7 @@
 import puppeteer, { type Browser, type Page } from 'puppeteer-core';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
+import type { MapCamera, MapPlace, StillRequest } from './place-map.js';
 
 const RENDER_TIMEOUT_MS = 20_000;
 /** React roots accumulate in the tab; recycle it now and then. */
@@ -33,7 +34,16 @@ async function ensurePage(): Promise<Page> {
     browser = await puppeteer.launch({
       executablePath: config.liveSnapshotChrome,
       headless: true,
-      args: ['--disable-gpu', '--hide-scrollbars', '--font-render-hinting=none', '--mute-audio'],
+      // No GPU (it serves the models), but WebGL in software for map
+      // pictures (place-map.ts): MapLibre needs WebGL2.
+      args: [
+        '--disable-gpu',
+        '--use-angle=swiftshader',
+        '--enable-unsafe-swiftshader',
+        '--hide-scrollbars',
+        '--font-render-hinting=none',
+        '--mute-audio',
+      ],
     });
     browser.on('disconnected', () => {
       browser = undefined;
@@ -106,25 +116,25 @@ async function reset(): Promise<void> {
   await old?.close().catch(() => undefined);
 }
 
-/** PNG of the block, or null when it cannot be rendered (callers fall back to text). */
-export function renderBlockImage(source: string): Promise<Buffer | null> {
+/** One render at a time on the tab; a stuck or failed one resets the browser. */
+function serialized<T>(what: string, render: () => Promise<T | null>, size: (out: T) => number): Promise<T | null> {
   const run = chain.then(async () => {
     const started = Date.now();
     let timer: NodeJS.Timeout | undefined;
     try {
-      const image = await Promise.race([
-        renderOnce(source),
+      const out = await Promise.race([
+        render(),
         new Promise<never>((_, fail) => {
           timer = setTimeout(() => fail(new Error('render timed out')), RENDER_TIMEOUT_MS);
         }),
       ]);
       logger.info(
-        { ms: Date.now() - started, bytes: image?.length ?? 0 },
-        image ? 'live-page: block rendered' : 'live-page: block did not render',
+        { ms: Date.now() - started, bytes: out ? size(out) : 0 },
+        out ? `live-page: ${what} rendered` : `live-page: ${what} did not render`,
       );
-      return image;
+      return out;
     } catch (err: any) {
-      logger.warn({ err: err?.message }, 'live-page: block render failed');
+      logger.warn({ err: err?.message }, `live-page: ${what} render failed`);
       await reset();
       return null;
     } finally {
@@ -134,6 +144,57 @@ export function renderBlockImage(source: string): Promise<Buffer | null> {
   chain = run.catch(() => undefined);
   return run;
 }
+
+/** PNG of the block, or null when it cannot be rendered (callers fall back to text). */
+export function renderBlockImage(source: string): Promise<Buffer | null> {
+  return serialized('block', () => renderOnce(source), (png) => png.length);
+}
+
+export interface PlaceMapImage {
+  /** JPEG of the map, or null when no place was found to draw. */
+  image: Buffer | null;
+  /** The places with the points found for them. */
+  places: MapPlace[];
+  /** What the picture shows, for the next press to build on. */
+  camera: MapCamera | null;
+}
+
+/**
+ * A picture of a ```map block's places (see place-map.ts), drawn with piweb's
+ * place-map.js on the same tab. Given only `source` (the block's lines), the
+ * places are looked up first (OpenStreetMap's Photon and Nominatim, as in
+ * piweb); given `places`, they are drawn where they were found.
+ */
+export function renderPlaceMapImage(
+  request: StillRequest & { source?: string; places?: MapPlace[] },
+): Promise<PlaceMapImage | null> {
+  return serialized(
+    'map',
+    async () => {
+      const tab = await ensurePage();
+      rendersOnPage++;
+      try {
+        const drawn = (await tab.evaluate(
+          (req) => (window as any).__snapPlaceMap(req),
+          { ...request, width: MAP_SIZE.width, height: MAP_SIZE.height },
+        )) as { places: MapPlace[]; camera: MapCamera | null } | null;
+        if (!drawn) return null;
+        if (!drawn.camera) return { image: null, places: drawn.places, camera: null };
+        const element = await tab.$('#snap');
+        if (!element) return null;
+        const jpeg = await element.screenshot({ type: 'jpeg', quality: 86 });
+        return { image: Buffer.from(jpeg), places: drawn.places, camera: drawn.camera };
+      } finally {
+        // The map's WebGL context goes as soon as its picture is taken.
+        await tab.evaluate(() => (window as any).__snapPlaceMapDone?.()).catch(() => undefined);
+      }
+    },
+    (out) => out.image?.length ?? 0,
+  );
+}
+
+/** Kept in step with place-map.ts MAP_WIDTH / MAP_HEIGHT (no import: that module imports this one). */
+const MAP_SIZE = { width: 640, height: 400 };
 
 export async function stopSnapshots(): Promise<void> {
   await reset();
@@ -195,6 +256,32 @@ export function renderSnapHtml(): string {
       }
     }
     return false;
+  };
+  // A \`\`\`map block's places, drawn as piweb draws them (place-map.ts).
+  let still = null;
+  window.__snapPlaceMapDone = () => {
+    still?.remove();
+    still = null;
+  };
+  window.__snapPlaceMap = async ({ source, places, selected, camera, pan, width, height }) => {
+    window.__snapPlaceMapDone();
+    // Only when a map is asked for: tables and formulas never wait on it.
+    const { placeMapStill, parsePlaces, locateAll } = await import('/place-map.js');
+    if (!places) {
+      const parsed = parsePlaces(source);
+      if (!parsed.length) return null;
+      const points = await locateAll(parsed);
+      places = parsed.map((place, i) => ({ name: place.name, address: place.address, point: points[i] ?? null }));
+    }
+    if (!places.some((place) => place.point)) return { places, camera: null };
+    const snap = document.createElement('div');
+    snap.id = 'snap';
+    snap.style.cssText = \`display:block;padding:0;width:\${width}px;height:\${height}px\`;
+    document.getElementById('snap').replaceWith(snap);
+    still = await placeMapStill(snap, places, { selected, camera, pan: pan ?? null, theme: 'dark' });
+    await document.fonts.ready;
+    await frame();
+    return { places, camera: still.camera };
   };
   window.__snapReady = true;
 </script>

@@ -19,6 +19,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { config } from '../config.js';
+import { piReplyFormatSpawn } from './reply-format.js';
 import { logger } from '../logger.js';
 import { resolveChannelSessionDir } from '../session/path.js';
 import {
@@ -102,10 +103,13 @@ class RpcSession {
     if (this.opts.model) args.push('--model', this.opts.model);
     if (this.opts.thinking) args.push('--thinking', this.opts.thinking);
     if (config.piExtraFlags) args.push(...config.piExtraFlags.split(/\s+/).filter(Boolean));
+    // Replies list their places in a ```map block (agent/reply-format.ts).
+    const format = piReplyFormatSpawn();
+    args.push(...format.args);
     const { bin, args: spawnArgs } = resolvePiSpawn(config.piBin, args);
     const proc = spawn(bin, spawnArgs, {
       cwd: this.opts.cwd || config.piCwd,
-      env: process.env,
+      env: { ...process.env, ...format.env },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.proc = proc;
