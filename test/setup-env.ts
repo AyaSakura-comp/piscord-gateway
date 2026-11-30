@@ -19,3 +19,6 @@ const root = mkdtempSync(resolve(tmpdir(), 'piscord-test-'));
 process.env.PIDG_CONFIG ??= resolve(root, 'config.env');
 process.env.DB_PATH ??= resolve(root, 'gateway.db');
 process.env.SESSIONS_DIR ??= resolve(root, 'sessions');
+// pi's own settings/models decide whether the queue waits for a local model
+// (agent/model-wait.ts); an empty folder keeps tests off the real model server.
+process.env.PI_CODING_AGENT_DIR ??= resolve(root, 'pi-agent');

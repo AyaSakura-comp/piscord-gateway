@@ -1085,6 +1085,26 @@ export async function discardThinkingMessage(jid: string): Promise<void> {
   await live.message.delete().catch(() => undefined);
 }
 
+/**
+ * Post a short status line; the returned function removes it once it no
+ * longer holds (e.g. "the model is restarting" when the answer arrives).
+ */
+export async function postNotice(jid: string, text: string): Promise<() => Promise<void>> {
+  const nothing = async () => {};
+  if (!client) return nothing;
+  try {
+    const channel = await client.channels.fetch(jid.replace(/^dc:/, ''));
+    if (!channel || !('send' in channel)) return nothing;
+    const message = await (channel as TextChannel | DMChannel).send(text);
+    return async () => {
+      await message.delete().catch(() => undefined);
+    };
+  } catch (err: any) {
+    logger.warn({ jid, err: err.message }, 'Could not post a notice');
+    return nothing;
+  }
+}
+
 export async function sendResponse(
   jid: string,
   text: string,

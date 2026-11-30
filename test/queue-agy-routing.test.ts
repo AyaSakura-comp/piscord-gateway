@@ -14,14 +14,14 @@ describe('agy routing in the queue', () => {
   it('decides on the model ref before the RPC branch is taken', () => {
     const useAgy = QUEUE.indexOf('const useAgy = isAgyModelRef(');
     const call = QUEUE.indexOf('await invokeAgy(');
-    const rpc = QUEUE.indexOf('await getRpcSession(');
+    const rpc = QUEUE.indexOf('await runPi()');
     expect(useAgy).toBeGreaterThan(-1);
     expect(call).toBeGreaterThan(-1);
     expect(call).toBeLessThan(rpc);
   });
 
   it('passes the ref through, not a stripped id', () => {
-    const block = QUEUE.slice(QUEUE.indexOf('await invokeAgy('), QUEUE.indexOf('await getRpcSession('));
+    const block = QUEUE.slice(QUEUE.indexOf('await invokeAgy('), QUEUE.indexOf('await runPi()'));
     expect(block).toContain('model: effective.rawModelRef');
     // Attachments and abort must reach agy too, or uploads and /pi stop break.
     expect(block).toContain('attachments');

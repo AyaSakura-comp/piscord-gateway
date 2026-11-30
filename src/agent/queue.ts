@@ -28,12 +28,21 @@ import { richImagesActive } from '../live-page/server.js';
 import {
   discardLiveResponse,
   discardThinkingMessage,
+  postNotice,
   sendResponse,
   sendFilesResponse,
   setTyping,
 } from '../discord/client.js';
 import { createEventStreamer } from '../discord/stream-events.js';
 import { computeEffectiveChannelSettings } from './channel-settings.js';
+import type { AgentResult } from '../types.js';
+import {
+  MODEL_GONE_ERROR,
+  MODEL_RESTARTING_NOTICE,
+  couldNotReachModel,
+  localModelUrl,
+  waitForModel,
+} from './model-wait.js';
 
 /** Channels currently being processed (per-channel serial lock) */
 const activeChannels = new Set<string>();
@@ -285,7 +294,32 @@ async function processMessage(
     const useClaudeTmux = isClaudeTmuxModelRef(effective.rawModelRef);
     if (useClaudeTmux && config.claudeTmuxEnabled) closeRpcSession(channel.folder);
 
-    const result = useClaudeTmux
+    // A pi turn on a model served from this machine waits while that server
+    // restarts, instead of failing after pi's ~16 s of retries (model-wait.ts).
+    const modelUrl = useClaudeTmux || useAgy ? null : localModelUrl(effective.rawModelRef);
+    let toolRan = false;
+    const onPiEvent = (event: any) => {
+      if (event?.type === 'tool_execution_start') toolRan = true;
+      return onEvent(event);
+    };
+    const runPi = (): Promise<AgentResult> =>
+      useRpc
+        ? getRpcSession(channel.folder, {
+            model: effective.rawModelRef || undefined,
+            thinking: effective.hasManagedThinking ? effective.effectiveThinking : undefined,
+            cwd: effective.effectiveCwd,
+          }).prompt(prompt, onPiEvent)
+        : invokeAgent(channel.folder, prompt, {
+            model: effective.rawModelRef || undefined,
+            thinking: effective.hasManagedThinking ? effective.effectiveThinking : undefined,
+            cwd: effective.effectiveCwd,
+            signal,
+            attachments,
+            onEvent: onPiEvent,
+          });
+    const modelUp = modelUrl ? await waitForLocalModel(jid, modelUrl, signal) : true;
+
+    let result: AgentResult = useClaudeTmux
       ? config.claudeTmuxEnabled
         ? await invokeClaudeTmux(channel.folder, prompt, {
             channelJid: jid,
@@ -323,20 +357,30 @@ async function processMessage(
           attachments,
           onEvent,
         })
-      : useRpc
-      ? await getRpcSession(channel.folder, {
-          model: effective.rawModelRef || undefined,
-          thinking: effective.hasManagedThinking ? effective.effectiveThinking : undefined,
-          cwd: effective.effectiveCwd,
-        }).prompt(prompt, onEvent)
-      : await invokeAgent(channel.folder, prompt, {
-          model: effective.rawModelRef || undefined,
-          thinking: effective.hasManagedThinking ? effective.effectiveThinking : undefined,
-          cwd: effective.effectiveCwd,
-          signal,
-          attachments,
-          onEvent,
-        });
+      : modelUp
+      ? await runPi()
+      : { ok: false, text: '', error: MODEL_GONE_ERROR };
+
+    // The server went away during the turn. Once it is back, ask again — but
+    // only if no tool ran, so nothing the turn did can happen twice. pi leaves
+    // the failed turn out of the model's context, so the question is asked once.
+    if (
+      modelUrl &&
+      modelUp &&
+      !result.ok &&
+      !result.aborted &&
+      !signal.aborted &&
+      !toolRan &&
+      couldNotReachModel(result.error)
+    ) {
+      logger.warn({ jid, error: result.error }, 'pi could not reach the model; asking again once it is back');
+      // Clear the failed turn's preview before the next one starts its own.
+      await discardLiveResponse(jid);
+      await discardThinkingMessage(jid);
+      result = (await waitForLocalModel(jid, modelUrl, signal))
+        ? await runPi()
+        : { ok: false, text: '', error: MODEL_GONE_ERROR };
+    }
 
     // Both abort paths return without sending a reply, so the partially
     // streamed message would otherwise stay in the channel as if it were the
@@ -399,6 +443,24 @@ async function processMessage(
     }
   } finally {
     await typingLoop.stop();
+  }
+}
+
+/** Wait for the model's server, telling the channel when that takes a while. */
+async function waitForLocalModel(jid: string, modelUrl: string, signal: AbortSignal): Promise<boolean> {
+  let removeNotice: (() => Promise<void>) | undefined;
+  try {
+    const up = await waitForModel(modelUrl, {
+      signal,
+      onWaiting: async () => {
+        logger.warn({ jid, modelUrl }, 'The model is not answering; waiting for it to come back');
+        removeNotice = await postNotice(jid, MODEL_RESTARTING_NOTICE);
+      },
+    });
+    if (removeNotice) logger.info({ jid, modelUrl, up }, 'Stopped waiting for the model');
+    return up;
+  } finally {
+    await removeNotice?.();
   }
 }
 
