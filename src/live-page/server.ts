@@ -19,7 +19,8 @@ import { extname, resolve, sep } from 'node:path';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import { renderSnapHtml, stopSnapshots } from './snapshot.js';
-import { loadMapState, renderPlaceMapPageHtml } from './place-map.js';
+import { isMappedPlace, loadMapState, renderPlaceMapPageHtml } from './place-map.js';
+import { pathToFileURL } from 'node:url';
 import { localImagePath } from './images.js';
 
 interface LivePage {
@@ -409,6 +410,51 @@ function send(res: ServerResponse, status: number, type: string, body: string | 
   res.end(body);
 }
 
+interface PlaceInfoKit {
+  lookup: (query: { name: string; address: string }) => Promise<unknown>;
+  query: (params: URLSearchParams) => { name: string; address: string } | null;
+}
+let placeInfoKit: Promise<PlaceInfoKit | null> | undefined;
+
+/**
+ * piweb's lookup of Google's card for a place (src/web/place-info.ts), taken
+ * from its checkout beside the renderer, as the renderer is: piweb's
+ * place-map.js asks /api/place-info for the card over the pin in front on the
+ * live map (「點開地點後沒有跑出詳細的資訊卡」, 2026-12-01: piscord had no such
+ * route, so /m/<id> never showed one), and the two change together. Node runs
+ * the .ts as it is (type stripping, Node ≥ 22.18).
+ */
+function loadPlaceInfo(): Promise<PlaceInfoKit | null> {
+  const path = resolve(config.livePageAssetsDir, '../src/web/place-info.ts');
+  placeInfoKit ??= import(pathToFileURL(path).href)
+    .then((module) => ({ lookup: module.createPlaceInfoLookup(), query: module.placeInfoQuery }))
+    .catch((err: any) => {
+      logger.warn({ path, err: err.message }, "live-page: piweb's place lookup did not load; maps show no Google card");
+      return null;
+    });
+  return placeInfoKit;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.setHeader('Cache-Control', 'no-store');
+  send(res, status, 'application/json; charset=utf-8', JSON.stringify(body));
+}
+
+async function servePlaceInfo(res: ServerResponse, params: URLSearchParams): Promise<void> {
+  const kit = await loadPlaceInfo();
+  if (!kit) return sendJson(res, 503, { error: 'No place lookup here' });
+  const query = kit.query(params);
+  if (!query) return sendJson(res, 400, { error: 'Name a place' });
+  if (!(await isMappedPlace(query.name, query.address)))
+    return sendJson(res, 403, { error: 'Not a place on a map here' });
+  try {
+    sendJson(res, 200, { place: await kit.lookup(query) });
+  } catch (err: any) {
+    logger.warn({ err: err.message, name: query.name }, 'live-page: place lookup failed');
+    sendJson(res, 502, { error: 'Google Maps did not answer' });
+  }
+}
+
 async function serveAsset(res: ServerResponse, rel: string): Promise<void> {
   const root = resolve(config.livePageAssetsDir);
   if (
@@ -571,6 +617,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     res.setHeader('Cache-Control', 'no-store');
     return send(res, 200, 'text/html; charset=utf-8', renderPlaceMapPageHtml(state));
   }
+
+  if (path === '/api/place-info') return servePlaceInfo(res, url.searchParams);
 
   const route = /^\/r\/([A-Za-z0-9_-]{22})(\/events|\.md|\/img\/([0-9a-f]{20}))?$/.exec(path);
   if (route) {

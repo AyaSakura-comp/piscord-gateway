@@ -19,6 +19,33 @@ writeFileSync(resolve(assets, 'media-files.js'), "export const x = 1; import('./
 writeFileSync(resolve(assets, 'deep.js'), 'export {};');
 writeFileSync(resolve(assets, 'app.js'), 'secret();');
 writeFileSync(resolve(root, 'secret.txt'), 'nope');
+// piweb's place lookup beside its public/ (src/web/place-info.ts), standing in
+// for Google, and a map piscord drew (place-maps/, beside the pages).
+mkdirSync(resolve(root, 'src/web'), { recursive: true });
+writeFileSync(
+  resolve(root, 'src/web/place-info.ts'),
+  `export function placeInfoQuery(params: URLSearchParams) {
+     const name = params.get('name') ?? '';
+     const address = params.get('address') ?? '';
+     return name || address ? { name, address, near: null } : null;
+   }
+   export function createPlaceInfoLookup() {
+     return async ({ name }: { name: string }) => {
+       if (name === '壞掉的店') throw new Error('Google Maps embed answered 500');
+       return { name, rating: 4.2 };
+     };
+   }`,
+);
+mkdirSync(resolve(root, 'place-maps'), { recursive: true });
+writeFileSync(
+  resolve(root, 'place-maps', `${'M'.repeat(22)}.json`),
+  JSON.stringify({
+    source: '寿し炉端 喜多郎寿し | 大阪府大阪市中央区難波千日前14-18\n壞掉的店 | 大阪府大阪市中央区千日前2-5-2',
+    places: [],
+    selected: 0,
+    camera: null,
+  }),
+);
 const PORT = 18_792 + Math.floor(Math.random() * 500);
 process.env.LIVE_PAGE_PUBLIC_URL = `http://127.0.0.1:${PORT}/`;
 process.env.LIVE_PAGE_PORT = String(PORT);
@@ -209,3 +236,29 @@ describe.skipIf(!existsSync(resolve(PIWEB_PUBLIC, 'lobehub-rich.js')))(
     });
   },
 );
+
+// The live map (/m/<id>) shows Google's card for the place in front, asked of
+// /api/place-info like piweb (「點開地點後沒有跑出詳細的資訊卡」, 2026-12-01).
+describe('place info for the live map', () => {
+  const ask = (params: Record<string, string>) =>
+    fetch(`${base}/api/place-info?${new URLSearchParams(params)}`);
+
+  it("answers with piweb's lookup for a place on a map piscord drew", async () => {
+    const res = await ask({ name: '寿し炉端 喜多郎寿し', address: '大阪府大阪市中央区難波千日前14-18', near: '34.66,135.50' });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('application/json');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({ place: { name: '寿し炉端 喜多郎寿し', rating: 4.2 } });
+  });
+
+  it('looks up nothing a visitor names that no map holds', async () => {
+    expect((await ask({ name: '台北101', address: '台北市信義區' })).status).toBe(403);
+    expect((await ask({ name: '寿し炉端 喜多郎寿し', address: '東京都新宿区' })).status).toBe(403);
+    expect((await ask({})).status).toBe(400);
+  });
+
+  it('says Google did not answer when the lookup fails', async () => {
+    const res = await ask({ name: '壞掉的店', address: '大阪府大阪市中央区千日前2-5-2' });
+    expect(res.status).toBe(502);
+  });
+});

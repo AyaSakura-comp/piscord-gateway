@@ -233,6 +233,36 @@ export async function loadMapState(id: string): Promise<MapState | null> {
   }
 }
 
+/** Each saved map's source (its ```map lines); a map's places never change. */
+const mapSources = new Map<string, string>();
+
+/**
+ * Whether a place, by the name and address the live map asks with, is on a
+ * map piscord drew. The live map's page has no login, so Google's card is
+ * looked up only for those (server.ts, /api/place-info), never for anything
+ * a visitor names.
+ */
+export async function isMappedPlace(name: string, address: string): Promise<boolean> {
+  if (!name && !address) return false;
+  let ids: string[];
+  try {
+    ids = (await readdir(mapsDir())).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5));
+  } catch {
+    return false;
+  }
+  for (const id of mapSources.keys()) if (!ids.includes(id)) mapSources.delete(id);
+  for (const id of ids) {
+    let source = mapSources.get(id);
+    if (source === undefined) {
+      source = (await loadMapState(id))?.source;
+      if (source === undefined) continue;
+      mapSources.set(id, source);
+    }
+    if ((!name || source.includes(name)) && (!address || source.includes(address))) return true;
+  }
+  return false;
+}
+
 let lastCleanup = 0;
 
 /** Maps go when their live pages do (LIVE_PAGE_RETENTION_DAYS after their last press). */
