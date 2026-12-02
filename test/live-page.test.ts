@@ -30,10 +30,18 @@ writeFileSync(
      return name || address ? { name, address, near: null } : null;
    }
    export function createPlaceInfoLookup() {
-     return async ({ name }: { name: string }) => {
-       if (name === '壞掉的店') throw new Error('Google Maps embed answered 500');
-       return { name, rating: 4.2 };
-     };
+     return Object.assign(
+       async ({ name }: { name: string }) => {
+         if (name === '壞掉的店') throw new Error('Google Maps embed answered 500');
+         return { name, rating: 4.2 };
+       },
+       {
+         locate: async ({ name }: { name: string }) => {
+           if (name === '壞掉的店') throw new Error('Google Maps embed answered 500');
+           return [34.6637, 135.5023];
+         },
+       },
+     );
    }`,
 );
 mkdirSync(resolve(root, 'place-maps'), { recursive: true });
@@ -260,5 +268,19 @@ describe('place info for the live map', () => {
   it('says Google did not answer when the lookup fails', async () => {
     const res = await ask({ name: '壞掉的店', address: '大阪府大阪市中央区千日前2-5-2' });
     expect(res.status).toBe(502);
+  });
+
+  // Where Google puts a place, for its pin, before Photon and Nominatim
+  // (「另外他載入地圖太久了」, 2026-12-02): for the places on a map only.
+  it('pins a place on a map piscord drew where Google puts it', async () => {
+    const point = (params: Record<string, string>) =>
+      fetch(`${base}/api/place-point?${new URLSearchParams(params)}`);
+    const res = await point({ name: '寿し炉端 喜多郎寿し', address: '大阪府大阪市中央区難波千日前14-18' });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({ point: [34.6637, 135.5023] });
+    expect((await point({ name: '台北101', address: '台北市信義區' })).status).toBe(403);
+    expect((await point({ name: '壞掉的店', address: '大阪府大阪市中央区千日前2-5-2' })).status).toBe(502);
+    expect((await point({})).status).toBe(400);
   });
 });

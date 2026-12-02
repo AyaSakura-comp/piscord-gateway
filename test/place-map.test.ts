@@ -15,9 +15,12 @@ process.env.LIVE_PAGE_PUBLIC_URL = 'https://maps.example.test:8443/';
 
 const drawn: any[] = [];
 let failNext = false;
+/** Run while a picture is drawn (what the snapshot tab may ask meanwhile). */
+let whileDrawing: (() => Promise<void>) | null = null;
 vi.mock('../src/live-page/snapshot.js', () => ({
   renderPlaceMapImage: vi.fn(async (request: any) => {
     drawn.push(structuredClone(request));
+    await whileDrawing?.();
     if (failNext) {
       failNext = false;
       return null;
@@ -45,6 +48,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 beforeEach(() => {
   drawn.length = 0;
   failNext = false;
+  whileDrawing = null;
 });
 
 const BLOCK = [
@@ -103,6 +107,26 @@ describe('a ```map block in Discord', () => {
       selected: 0,
       camera: { center: [120.36, 23.2], zoom: 9 },
     });
+  });
+
+  // The snapshot tab asks /api/place-point for the pins of the map it draws
+  // (「另外他載入地圖太久了」, 2026-12-02), before the map is saved.
+  it('its places count as on a map while its first picture is drawn, and once it is saved', async () => {
+    const block = '```map\n林百貨 | 臺南市中西區忠義路二段63號\n```';
+    const mapped = () => map.isMappedPlace('林百貨', '臺南市中西區忠義路二段63號');
+    expect(await mapped()).toBe(false);
+    let during: boolean | null = null;
+    whileDrawing = async () => {
+      during = await mapped();
+    };
+    failNext = true;
+    await map.placeMapMessage(block);
+    expect(during).toBe(true);
+    // Not drawn, not saved: not on a map.
+    expect(await mapped()).toBe(false);
+    await map.placeMapMessage(block);
+    expect(await mapped()).toBe(true);
+    expect(await map.isMappedPlace('台北101', '台北市信義區')).toBe(false);
   });
 
   it('one place: no buttons to step between places', async () => {

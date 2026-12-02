@@ -411,7 +411,10 @@ function send(res: ServerResponse, status: number, type: string, body: string | 
 }
 
 interface PlaceInfoKit {
-  lookup: (query: { name: string; address: string }) => Promise<unknown>;
+  lookup: ((query: { name: string; address: string }) => Promise<unknown>) & {
+    /** Where Google puts a place, for its pin (piweb's place-info.ts locate; older checkouts have none). */
+    locate?: (query: { name: string; address: string }) => Promise<[number, number] | null>;
+  };
   query: (params: URLSearchParams) => { name: string; address: string } | null;
 }
 let placeInfoKit: Promise<PlaceInfoKit | null> | undefined;
@@ -451,6 +454,27 @@ async function servePlaceInfo(res: ServerResponse, params: URLSearchParams): Pro
     sendJson(res, 200, { place: await kit.lookup(query) });
   } catch (err: any) {
     logger.warn({ err: err.message, name: query.name }, 'live-page: place lookup failed');
+    sendJson(res, 502, { error: 'Google Maps did not answer' });
+  }
+}
+
+/**
+ * Where Google puts a place on a map piscord drew, for its pin: piweb's
+ * place-map.js asks before Photon and Nominatim (「另外他載入地圖太久了」,
+ * 2026-12-02: ten places took 11 s that way). A 404 when piweb's lookup has
+ * no `locate`: the page then looks every place up itself, as before.
+ */
+async function servePlacePoint(res: ServerResponse, params: URLSearchParams): Promise<void> {
+  const kit = await loadPlaceInfo();
+  if (!kit?.lookup.locate) return sendJson(res, 404, { error: 'No place lookup here' });
+  const query = kit.query(params);
+  if (!query) return sendJson(res, 400, { error: 'Name a place' });
+  if (!(await isMappedPlace(query.name, query.address)))
+    return sendJson(res, 403, { error: 'Not a place on a map here' });
+  try {
+    sendJson(res, 200, { point: await kit.lookup.locate(query) });
+  } catch (err: any) {
+    logger.info({ err: err.message, name: query.name }, 'live-page: place point lookup failed');
     sendJson(res, 502, { error: 'Google Maps did not answer' });
   }
 }
@@ -619,6 +643,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
 
   if (path === '/api/place-info') return servePlaceInfo(res, url.searchParams);
+  if (path === '/api/place-point') return servePlacePoint(res, url.searchParams);
 
   const route = /^\/r\/([A-Za-z0-9_-]{22})(\/events|\.md|\/img\/([0-9a-f]{20}))?$/.exec(path);
   if (route) {

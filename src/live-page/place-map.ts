@@ -235,6 +235,8 @@ export async function loadMapState(id: string): Promise<MapState | null> {
 
 /** Each saved map's source (its ```map lines); a map's places never change. */
 const mapSources = new Map<string, string>();
+/** The sources of maps whose first picture is being drawn, not saved yet: their pins are looked up too. */
+const drawingSources = new Set<string>();
 
 /**
  * Whether a place, by the name and address the live map asks with, is on a
@@ -244,6 +246,8 @@ const mapSources = new Map<string, string>();
  */
 export async function isMappedPlace(name: string, address: string): Promise<boolean> {
   if (!name && !address) return false;
+  const holds = (source: string) => (!name || source.includes(name)) && (!address || source.includes(address));
+  for (const source of drawingSources) if (holds(source)) return true;
   let ids: string[];
   try {
     ids = (await readdir(mapsDir())).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5));
@@ -258,7 +262,7 @@ export async function isMappedPlace(name: string, address: string): Promise<bool
       if (source === undefined) continue;
       mapSources.set(id, source);
     }
-    if ((!name || source.includes(name)) && (!address || source.includes(address))) return true;
+    if (holds(source)) return true;
   }
   return false;
 }
@@ -303,7 +307,11 @@ export async function placeMapMessage(source: string): Promise<PlaceMapMessage |
   if (!listed.length) return null;
   const content = placeList(listed);
   const id = randomBytes(16).toString('base64url').slice(0, 22);
-  const drawn = await renderPlaceMapImage({ source: body, selected: 0, camera: null }).catch(() => null);
+  // Its places are looked up while it is drawn (/api/place-point), before it is saved.
+  drawingSources.add(body);
+  const drawn = await renderPlaceMapImage({ source: body, selected: 0, camera: null })
+    .catch(() => null)
+    .finally(() => drawingSources.delete(body));
   if (!drawn?.image || !drawn.camera) return { content, files: [], components: [] };
   const state: MapState = {
     id,
